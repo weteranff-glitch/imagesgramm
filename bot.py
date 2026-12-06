@@ -11,7 +11,9 @@ PORT = int(os.environ.get("PORT", "8080"))
 BASE = os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("PUBLIC_URL", "")
 HOOK_PATH = "/hook/" + TOKEN.split(":")[1][:16]
 
-KB = {"keyboard": [[{"text": "Получить код регистрации"}], [{"text": "Сбросить пароль"}, {"text": "Мой аккаунт"}]], "resize_keyboard": True}
+KB = {"keyboard": [[{"text": "Отправить мой номер", "request_contact": True}], [{"text": "Мой аккаунт"}]], "resize_keyboard": True}
+
+CORS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Allow-Methods": "POST, GET, OPTIONS"}
 
 
 def http(url, data=None, headers=None, timeout=20):
@@ -48,49 +50,45 @@ def handle(msg):
     user = msg.get("from", {})
     uid = user.get("id", chat)
     uname = user.get("username") or user.get("first_name") or ""
+    c = msg.get("contact")
+    if c:
+        if c.get("user_id") != uid:
+            say(chat, "Отправь именно свой номер кнопкой «Отправить мой номер».")
+            return
+        r = rpc("ms_bot_phone", {"p_secret": BOT_SECRET, "p_tg": uid, "p_user": uname, "p_phone": c.get("phone_number", "")})
+        if r.get("ok"):
+            say(chat, "Номер <b>+%s</b> привязан.\n\nТеперь введи его в мессенджере и нажми «Получить код» — код придёт сюда сам." % esc(r["phone"]))
+        else:
+            say(chat, "Не получилось сохранить номер. Нужен российский номер +7. (%s)" % esc(str(r.get("err"))))
+        return
     t = (msg.get("text") or "").strip().lower()
-
-    if t.startswith("/start") or t in ("/help", "помощь"):
-        say(chat, "Привет! Я выдаю коды для входа в мессенджер.\n\n"
-                  "<b>Получить код регистрации</b> — для создания аккаунта (код действует 10 минут).\n"
-                  "<b>Сбросить пароль</b> — если забыл пароль.\n\n"
-                  "Один Telegram — один аккаунт.")
-    elif t in ("/code", "получить код регистрации"):
-        r = rpc("ms_bot_issue", {"p_secret": BOT_SECRET, "p_tg": uid, "p_user": uname, "p_purpose": "reg"})
-        reply(chat, r, "reg")
-    elif t in ("/reset", "сбросить пароль"):
-        r = rpc("ms_bot_issue", {"p_secret": BOT_SECRET, "p_tg": uid, "p_user": uname, "p_purpose": "reset"})
-        reply(chat, r, "reset")
-    elif t in ("/me", "мой аккаунт"):
+    if t in ("/me", "мой аккаунт"):
         r = rpc("ms_bot_me", {"p_secret": BOT_SECRET, "p_tg": uid})
         if r.get("ok") and r.get("name"):
             say(chat, "Твой аккаунт в мессенджере: <b>%s</b>" % esc(r["name"]))
-        elif r.get("ok"):
-            say(chat, "Аккаунта пока нет. Нажми «Получить код регистрации».")
         else:
-            say(chat, "Сервер недоступен, попробуй позже.")
+            say(chat, "Аккаунта пока нет. Зарегистрируйся в мессенджере.")
     else:
-        say(chat, "Выбери действие на кнопках ниже.")
+        say(chat, "Привет! Нажми кнопку «Отправить мой номер» внизу.\nПотом введи номер в мессенджере — код регистрации придёт сюда автоматически.")
 
 
-def reply(chat, r, purpose):
-    if r.get("ok"):
-        if purpose == "reg":
-            say(chat, "Твой код регистрации: <code>%s</code>\n\nВведи его в мессенджере на экране «Создать аккаунт». Действует 10 минут." % r["code"])
-        else:
-            say(chat, "Код для смены пароля (аккаунт <b>%s</b>): <code>%s</code>\n\nВведи его в мессенджере на экране «Забыл пароль». Действует 10 минут." % (esc(r.get("name") or ""), r["code"]))
-        return
-    e = r.get("err")
-    if e == "already":
-        say(chat, "На этот Telegram уже есть аккаунт: <b>%s</b>. Если забыл пароль, нажми «Сбросить пароль»." % esc(r.get("name") or ""))
-    elif e == "noacct":
-        say(chat, "Аккаунта ещё нет. Нажми «Получить код регистрации».")
-    elif e == "wait":
-        say(chat, "Подожди полминуты перед новым кодом.")
-    elif e == "secret":
-        say(chat, "Ошибка настройки: неверный секрет бота (BOT_SECRET). Сообщи владельцу.")
-    else:
-        say(chat, "Сервер недоступен или SQL не установлен. Попробуй позже. (%s)" % esc(str(e)))
+def send_code(phone, purpose):
+    if purpose not in ("reg", "reset"):
+        return {"ok": False, "err": "Ошибка запроса"}
+    r = rpc("ms_bot_issue2", {"p_secret": BOT_SECRET, "p_phone": phone, "p_purpose": purpose})
+    if not r.get("ok"):
+        e = r.get("err")
+        m = {"phone": "Введи номер полностью: +7 xxx xxx xx xx",
+             "nophone": "Этот номер не привязан. Открой бота @imagesgramm_bot и нажми «Отправить мой номер».",
+             "already": "На этот номер уже есть аккаунт: %s. Войди или нажми «Забыл пароль»." % (r.get("name") or ""),
+             "noacct": "Аккаунта на этот номер нет. Создай его.",
+             "wait": "Подожди 30 секунд перед новым кодом."}.get(e, "Сервер недоступен или SQL не установлен (%s)" % e)
+        return {"ok": False, "err": m}
+    text = ("Твой код регистрации: <code>%s</code>" if purpose == "reg" else "Код для смены пароля: <code>%s</code>") % r["code"]
+    res = tg("sendMessage", chat_id=r["tg"], text=text + "\nДействует 10 минут. Никому его не говори.", parse_mode="HTML")
+    if not (isinstance(res, dict) and res.get("ok")):
+        return {"ok": False, "err": "Бот не смог написать тебе. Открой бота и нажми /start"}
+    return {"ok": True}
 
 
 def esc(s):
@@ -101,17 +99,33 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def do_GET(self):
-        self.send_response(200)
+    def out(self, code, data, ctype="application/json"):
+        b = data if isinstance(data, bytes) else json.dumps(data).encode()
+        self.send_response(code)
+        for k, v in CORS.items():
+            self.send_header(k, v)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
         self.end_headers()
-        self.wfile.write(b"bot ok")
+        self.wfile.write(b)
+
+    def do_OPTIONS(self):
+        self.out(204, b"")
+
+    def do_GET(self):
+        self.out(200, b"bot ok", "text/plain")
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0) or 0)
         body = self.rfile.read(n)
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"ok")
+        if self.path == "/code":
+            try:
+                d = json.loads(body)
+                self.out(200, send_code(str(d.get("phone", "")), str(d.get("purpose", ""))))
+            except Exception:
+                self.out(200, {"ok": False, "err": "Ошибка запроса"})
+            return
+        self.out(200, b"ok", "text/plain")
         if self.path != HOOK_PATH:
             return
         try:
