@@ -73,7 +73,7 @@ def handle(msg):
 
 
 def send_code(phone, purpose):
-    if purpose not in ("reg", "reset"):
+    if purpose not in ("reg", "reset", "phone"):
         return {"ok": False, "err": "Ошибка запроса"}
     r = rpc("ms_bot_issue2", {"p_secret": BOT_SECRET, "p_phone": phone, "p_purpose": purpose})
     if not r.get("ok"):
@@ -84,7 +84,7 @@ def send_code(phone, purpose):
              "noacct": "Аккаунта на этот номер нет. Создай его.",
              "wait": "Подожди 30 секунд перед новым кодом."}.get(e, "Сервер недоступен или SQL не установлен (%s)" % e)
         return {"ok": False, "err": m}
-    text = ("Твой код регистрации: <code>%s</code>" if purpose == "reg" else "Код для смены пароля: <code>%s</code>") % r["code"]
+    text = {"reg": "Твой код регистрации: <code>%s</code>", "reset": "Код для смены пароля: <code>%s</code>", "phone": "Код для привязки номера: <code>%s</code>"}[purpose] % r["code"]
     res = tg("sendMessage", chat_id=r["tg"], text=text + "\nДействует 10 минут. Никому его не говори.", parse_mode="HTML")
     if not (isinstance(res, dict) and res.get("ok")):
         return {"ok": False, "err": "Бот не смог написать тебе. Открой бота и нажми /start"}
